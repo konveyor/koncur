@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -356,14 +357,15 @@ func runSingleTest(test *config.TestDefinition, target targets.Target, targetCon
 	// so the test must fail instead of silently passing. This is checked on the
 	// raw output, before filtering, so error-only rulesets are not dropped, and
 	// it applies to every target since they share this output format.
+	//
+	// Return the error (rather than only recording it on the result) so the
+	// details are printed by the caller in every output format, including the
+	// yaml/json modes used in CI where per-test console output is suppressed.
 	if analysisErrors := collectAnalysisErrors(actualOutput); len(analysisErrors) > 0 {
 		msg := fmt.Sprintf("analysis completed with errors: %s", strings.Join(analysisErrors, "; "))
 		testResult.Status = "failed"
 		testResult.ErrorMessage = msg
-		if outputFormat == "console" {
-			color.Red("  ✗ %s", msg)
-		}
-		return testResult, nil
+		return testResult, errors.New(msg)
 	}
 
 	// Filter actual output to match how expected output is filtered during generation

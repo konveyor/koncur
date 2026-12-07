@@ -37,6 +37,9 @@ const (
 	TaskStateSucceeded = "Succeeded"
 	// TaskStateFailed indicates task failed
 	TaskStateFailed = "Failed"
+	// TaskSeverityError is the task error severity that Tackle Hub renders as
+	// "Completed with errors" when the task otherwise Succeeded.
+	TaskSeverityError = "Error"
 )
 
 const (
@@ -356,6 +359,19 @@ func (t *TackleHubTarget) Execute(ctx context.Context, test *config.TestDefiniti
 		Duration:   duration,
 		OutputFile: outputFile,
 		WorkDir:    workDir,
+	}
+
+	// A task can reach TaskStateSucceeded while still reporting "Error"
+	// severity errors; Tackle Hub renders this as "Completed with errors".
+	// Failing on every such error (not only the ones that can be attached to
+	// a ruleset above) guarantees that no analysis with errors passes, even
+	// when the error cannot be mapped to a ruleset. This runs after the
+	// analysis output has been written so the artifact is preserved for
+	// debugging, then fails the same way a failed task does.
+	if msgs := taskErrorMessages(a.Errors, TaskSeverityError); len(msgs) > 0 {
+		err := fmt.Errorf("analysis completed with errors: %s", strings.Join(msgs, "; "))
+		log.Error(err, "Analysis completed with errors", "errors", msgs)
+		return result, err
 	}
 
 	return result, nil
@@ -687,6 +703,18 @@ func (t *TackleHubTarget) pollTaskCompletion(ctx context.Context, taskID uint, t
 			}
 		}
 	}
+}
+
+// taskErrorMessages returns the descriptions of task errors matching the given
+// severity (case-insensitive).
+func taskErrorMessages(taskErrors []api.TaskError, severity string) []string {
+	var msgs []string
+	for _, e := range taskErrors {
+		if strings.EqualFold(e.Severity, severity) {
+			msgs = append(msgs, e.Description)
+		}
+	}
+	return msgs
 }
 
 // submitTask submits a task to the task manager for processing

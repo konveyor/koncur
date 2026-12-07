@@ -6,11 +6,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	konveyor "github.com/konveyor/analyzer-lsp/output/v1/konveyor"
+	"github.com/konveyor/tackle2-hub/shared/api"
 	"github.com/konveyor/test-harness/pkg/config"
 )
 
@@ -309,6 +311,130 @@ func TestTaskStateConstants(t *testing.T) {
 		if constant != expected {
 			t.Errorf("Expected %s = %s, got %s", expected, expected, constant)
 		}
+	}
+}
+
+func TestTaskErrorMessages(t *testing.T) {
+	tests := []struct {
+		name       string
+		taskErrors []api.TaskError
+		severity   string
+		want       []string
+	}{
+		{
+			name:     "no errors",
+			severity: TaskSeverityError,
+			want:     nil,
+		},
+		{
+			name: "error severity returns its description",
+			taskErrors: []api.TaskError{
+				{Severity: "Error", Description: "analysis failed for module X"},
+			},
+			severity: TaskSeverityError,
+			want:     []string{"analysis failed for module X"},
+		},
+		{
+			name: "only warnings and info are excluded",
+			taskErrors: []api.TaskError{
+				{Severity: "Warning", Description: "a non-fatal warning"},
+				{Severity: "Info", Description: "informational"},
+			},
+			severity: TaskSeverityError,
+			want:     nil,
+		},
+		{
+			name: "every error-severity description is returned, case-insensitively",
+			taskErrors: []api.TaskError{
+				{Severity: "error", Description: "module X failed"},
+				{Severity: "Warning", Description: "ignore me"},
+				{Severity: "ERROR", Description: "module Y failed"},
+				{Severity: "Error", Description: "module Z failed"},
+			},
+			severity: TaskSeverityError,
+			want:     []string{"module X failed", "module Y failed", "module Z failed"},
+		},
+		{
+			name: "errors are filtered by the requested severity",
+			taskErrors: []api.TaskError{
+				{Severity: "Error", Description: "fatal"},
+				{Severity: "Warning", Description: "warned"},
+			},
+			severity: "Warning",
+			want:     []string{"warned"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := taskErrorMessages(tt.taskErrors, tt.severity)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("taskErrorMessages() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTackleHubTarget_Execute_CompletedWithErrors(t *testing.T) {
+	const errDesc = "[Analyzer] camel3/camel2.component-changes-00008: could not parse provided xpath query"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/applications" && r.Method == http.MethodGet:
+			w.Write([]byte("[]"))
+		case r.URL.Path == "/applications" && r.Method == http.MethodPost:
+			w.Write([]byte(`{"id":1,"name":"test-app"}`))
+		case r.URL.Path == "/tasks" && r.Method == http.MethodPost:
+			w.Write([]byte(`{"id":1,"state":"Created"}`))
+		case r.URL.Path == "/tasks/1/submit" && r.Method == http.MethodPut:
+			w.Write([]byte("{}"))
+		case r.URL.Path == "/tasks/1" && r.Method == http.MethodPut:
+			w.Write([]byte("{}"))
+		case r.URL.Path == "/tasks/1" && r.Method == http.MethodGet:
+			w.Write([]byte(`{"id":1,"state":"Succeeded","errors":[{"severity":"Error","description":"` + errDesc + `"}]}`))
+		case r.URL.Path == "/applications/1/analysis/insights" && r.Method == http.MethodGet:
+			w.Write([]byte("[]"))
+		case r.URL.Path == "/applications/1/tags" && r.Method == http.MethodGet:
+			w.Write([]byte("[]"))
+		default:
+			w.Write([]byte("{}"))
+		}
+	}))
+	defer server.Close()
+
+	target, err := NewTackleHubTarget(&config.TackleHubConfig{URL: server.URL})
+	if err != nil {
+		t.Fatalf("failed to create target: %v", err)
+	}
+
+	test := &config.TestDefinition{
+		Name:    "test-app",
+		WorkDir: t.TempDir(),
+		Analysis: config.AnalysisConfig{
+			Application:  "https://github.com/konveyor/tackle-testapp-public",
+			AnalysisMode: "source-only",
+		},
+	}
+
+	result, err := target.Execute(context.Background(), test)
+	if err == nil {
+		t.Fatal("Execute() error = nil, want analysis completed with errors")
+	}
+	if !strings.Contains(err.Error(), "analysis completed with errors") {
+		t.Errorf("Execute() error = %q, want it to mention completed with errors", err)
+	}
+	if !strings.Contains(err.Error(), errDesc) {
+		t.Errorf("Execute() error = %q, want it to include the task error description", err)
+	}
+
+	// The output must be written before Execute fails so the artifact is
+	// preserved for debugging.
+	if result == nil {
+		t.Fatal("Execute() result = nil, want a result pointing at the written output")
+	}
+	if _, statErr := os.Stat(result.OutputFile); statErr != nil {
+		t.Fatalf("Execute() must write output.yaml before failing: %v", statErr)
 	}
 }
 
