@@ -37,6 +37,9 @@ const (
 	TaskStateSucceeded = "Succeeded"
 	// TaskStateFailed indicates task failed
 	TaskStateFailed = "Failed"
+	// TaskSeverityError is the task error severity that Tackle Hub renders as
+	// "Completed with errors" when the task otherwise Succeeded.
+	TaskSeverityError = "Error"
 )
 
 const (
@@ -313,22 +316,20 @@ func (t *TackleHubTarget) Execute(ctx context.Context, test *config.TestDefiniti
 			if len(parts) < 2 {
 				continue
 			}
-			log.Info("got error parts", "error part1", parts[0], "error part 2", parts[1])
 			ruleParts := strings.Split(strings.TrimSpace(parts[0]), ".")
-			log.Info("got rule parts", "rule part", ruleParts)
 			if len(ruleParts) != 2 {
 				continue
 			}
-			r, ok := rulesetToInsightConverted[ruleParts[0]]
-			log.Info("searching rulesetToInsightConverted for ruleset", "ok", ok, "r", r, "name", ruleParts[0], "keys", slices.Sorted(maps.Keys(rulesetToInsightConverted)))
-			if r, ok := rulesetToInsightConverted[ruleParts[0]]; ok {
-				log.Info("got ruleset", "error part1", parts[0], "error part 2", parts[1])
-				if r.Errors == nil {
-					r.Errors = map[string]string{}
-				}
-				r.Errors[ruleParts[1]] = strings.TrimSpace(strings.Join(parts[1:], ":"))
-				rulesetToInsightConverted[ruleParts[0]] = r
+			// Attach the error to its ruleset, creating the ruleset if it does
+			// not already exist so that error-only rulesets are preserved in
+			// the output (and can be detected as "completed with errors").
+			r := rulesetToInsightConverted[ruleParts[0]]
+			r.Name = ruleParts[0]
+			if r.Errors == nil {
+				r.Errors = map[string]string{}
 			}
+			r.Errors[ruleParts[1]] = strings.TrimSpace(strings.Join(parts[1:], ":"))
+			rulesetToInsightConverted[ruleParts[0]] = r
 		}
 	}
 
@@ -358,6 +359,19 @@ func (t *TackleHubTarget) Execute(ctx context.Context, test *config.TestDefiniti
 		Duration:   duration,
 		OutputFile: outputFile,
 		WorkDir:    workDir,
+	}
+
+	// A task can reach TaskStateSucceeded while still reporting "Error"
+	// severity errors; Tackle Hub renders this as "Completed with errors".
+	// Failing on every such error (not only the ones that can be attached to
+	// a ruleset above) guarantees that no analysis with errors passes, even
+	// when the error cannot be mapped to a ruleset. This runs after the
+	// analysis output has been written so the artifact is preserved for
+	// debugging, then fails the same way a failed task does.
+	if msgs := taskErrorMessages(a.Errors, TaskSeverityError); len(msgs) > 0 {
+		err := fmt.Errorf("analysis completed with errors: %s", strings.Join(msgs, "; "))
+		log.Error(err, "Analysis completed with errors", "errors", msgs)
+		return result, err
 	}
 
 	return result, nil
@@ -689,6 +703,18 @@ func (t *TackleHubTarget) pollTaskCompletion(ctx context.Context, taskID uint, t
 			}
 		}
 	}
+}
+
+// taskErrorMessages returns the descriptions of task errors matching the given
+// severity (case-insensitive).
+func taskErrorMessages(taskErrors []api.TaskError, severity string) []string {
+	var msgs []string
+	for _, e := range taskErrors {
+		if strings.EqualFold(e.Severity, severity) {
+			msgs = append(msgs, e.Description)
+		}
+	}
+	return msgs
 }
 
 // submitTask submits a task to the task manager for processing
