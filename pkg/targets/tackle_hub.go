@@ -94,9 +94,11 @@ type Tagger struct {
 
 // TackleHubTarget implements Target for Tackle Hub API
 type TackleHubTarget struct {
-	url           string
-	client        *binding.RichClient
-	mavenSettings string
+	url                  string
+	client               *binding.RichClient
+	mavenSettings        string
+	defaultMavenSettings string
+	defaultMavenSettled  bool
 }
 
 // NewTackleHubTarget creates a new Tackle Hub API target
@@ -142,9 +144,10 @@ func NewTackleHubTarget(cfg *config.TackleHubConfig) (*TackleHubTarget, error) {
 	}
 
 	return &TackleHubTarget{
-		url:           cfg.URL,
-		client:        client,
-		mavenSettings: cfg.MavenSettings,
+		url:                  cfg.URL,
+		client:               client,
+		mavenSettings:        cfg.MavenSettings,
+		defaultMavenSettings: cfg.DefaultMavenSettings,
 	}, nil
 }
 
@@ -170,6 +173,14 @@ func (t *TackleHubTarget) Execute(ctx context.Context, test *config.TestDefiniti
 	}
 
 	log.Info("Executing Tackle Hub analysis", "workDir", workDir)
+
+	// Make sure the hub has the default maven identity before the first test
+	// runs; it is a no-op for the tests after that.
+	if t.defaultMavenSettings != "" && !t.defaultMavenSettled {
+		if err := t.ensureDefaultMavenIdentity(); err != nil {
+			return nil, err
+		}
+	}
 
 	// Step 1: Create or find application
 	log.Info("Creating application", "name", test.Name)
@@ -700,6 +711,63 @@ func (t *TackleHubTarget) submitTask(taskID uint) error {
 	if err != nil && err.Error() != "json: Unmarshal(nil)" {
 		return err
 	}
+	return nil
+}
+
+// ensureDefaultMavenIdentity runs once per target. It reads the settings file
+// referenced by defaultMavenSettings in the target config and makes the hub
+// hold exactly one default identity of kind maven with that content. The
+// analyzer addon falls back to this identity for every application that has
+// no maven identity of its own.
+func (t *TackleHubTarget) ensureDefaultMavenIdentity() error {
+	t.defaultMavenSettled = true
+
+	settingsPath := t.defaultMavenSettings
+	settingsContent, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return fmt.Errorf("failed to read default maven settings file %s: %w", settingsPath, err)
+	}
+
+	identities, err := t.client.Identity.List()
+	if err != nil {
+		return fmt.Errorf("failed to list identities: %w", err)
+	}
+
+	const name = "koncur-default-maven-settings"
+
+	// The hub allows one default per kind; reuse it and keep its ID.
+	var existing *api.Identity
+	for i := range identities {
+		if identities[i].Kind == "maven" && identities[i].Default {
+			existing = &identities[i]
+			break
+		}
+	}
+
+	if existing == nil {
+		created := &api.Identity{
+			Name:        name,
+			Kind:        "maven",
+			Default:     true,
+			Description: "Default Maven settings for all applications (koncur)",
+			Settings:    string(settingsContent),
+		}
+		if err := t.client.Identity.Create(created); err != nil {
+			return fmt.Errorf("failed to create default maven identity: %w", err)
+		}
+		log := util.GetLogger()
+		log.Info("Created default maven identity", "id", created.ID, "name", created.Name)
+		return nil
+	}
+
+	// Keep the existing name (it may be referenced elsewhere); refresh the
+	// settings content.
+	existing.Settings = string(settingsContent)
+	if err := t.client.Identity.Update(existing); err != nil {
+		return fmt.Errorf("failed to update default maven identity %d: %w", existing.ID, err)
+	}
+	log := util.GetLogger()
+	log.Info("Updated default maven identity", "id", existing.ID, "name", existing.Name)
 	return nil
 }
 

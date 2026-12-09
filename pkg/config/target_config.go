@@ -51,12 +51,13 @@ type KantraConfig struct {
 
 // TackleHubConfig for Tackle Hub API execution
 type TackleHubConfig struct {
-	URL           string `yaml:"url" validate:"required"`
-	Username      string `yaml:"username,omitempty"`
-	Password      string `yaml:"password,omitempty"`
-	Token         string `yaml:"token,omitempty"`
-	MavenSettings string `yaml:"mavenSettings,omitempty"`
-	Insecure      bool   `yaml:"insecure,omitempty"`
+	URL                  string `yaml:"url" validate:"required"`
+	Username             string `yaml:"username,omitempty"`
+	Password             string `yaml:"password,omitempty"`
+	Token                string `yaml:"token,omitempty"`
+	MavenSettings        string `yaml:"mavenSettings,omitempty"`
+	DefaultMavenSettings string `yaml:"defaultMavenSettings,omitempty"`
+	Insecure             bool   `yaml:"insecure,omitempty"`
 
 	// Container image overrides for Tackle Hub components.
 	// When set, koncur patches the Tackle CR on the cluster before running tests.
@@ -71,16 +72,16 @@ type TackleHubConfig struct {
 // TackleHubImages defines container image overrides for Tackle Hub components.
 // These map to fields in the Tackle Custom Resource spec.
 type TackleHubImages struct {
-	Hub             string `yaml:"hub,omitempty"`             // hub_image_fqin
-	Analyzer        string `yaml:"analyzer,omitempty"`        // analyzer_fqin
+	Hub            string `yaml:"hub,omitempty"`            // hub_image_fqin
+	Analyzer       string `yaml:"analyzer,omitempty"`       // analyzer_fqin
 	JavaProvider   string `yaml:"javaProvider,omitempty"`   // provider_java_image_fqin
 	GoProvider     string `yaml:"goProvider,omitempty"`     // provider_go_image_fqin
 	PythonProvider string `yaml:"pythonProvider,omitempty"` // provider_python_image_fqin
 	NodejsProvider string `yaml:"nodejsProvider,omitempty"` // provider_nodejs_image_fqin
 	CsharpProvider string `yaml:"csharpProvider,omitempty"` // provider_c_sharp_image_fqin
-	Runner          string `yaml:"runner,omitempty"`          // kantra_fqin
-	DiscoveryAddon  string `yaml:"discoveryAddon,omitempty"`  // language_discovery_fqin
-	PlatformAddon   string `yaml:"platformAddon,omitempty"`   // platform_fqin
+	Runner         string `yaml:"runner,omitempty"`         // kantra_fqin
+	DiscoveryAddon string `yaml:"discoveryAddon,omitempty"` // language_discovery_fqin
+	PlatformAddon  string `yaml:"platformAddon,omitempty"`  // platform_fqin
 }
 
 // GetNamespace returns the namespace, defaulting to konveyor-tackle
