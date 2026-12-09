@@ -2,6 +2,8 @@ package targets
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -157,6 +159,161 @@ func TestTackleHubTarget_CreateApplication_MavenIdentityGating(t *testing.T) {
 					identityEndpointHit, tt.wantIdentityAttached, tt.requireMavenSettings)
 			}
 		})
+	}
+}
+
+func TestTackleHubTarget_EnsureDefaultMavenIdentity(t *testing.T) {
+	tmpDir := t.TempDir()
+	settingsPath := filepath.Join(tmpDir, "settings.xml")
+	settingsXML := `<settings><mirrors><mirror><id>m</id><mirrorOf>central</mirrorOf></mirror></mirrors></settings>`
+	if err := os.WriteFile(settingsPath, []byte(settingsXML), 0644); err != nil {
+		t.Fatalf("failed to write settings file: %v", err)
+	}
+
+	t.Run("creates default identity when none exists", func(t *testing.T) {
+		var posted []byte
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/identities" && r.Method == http.MethodGet:
+				w.Write([]byte(`[]`))
+			case r.URL.Path == "/identities" && r.Method == http.MethodPost:
+				posted, _ = io.ReadAll(r.Body)
+				w.Write([]byte(`{"id":7,"name":"koncur-default-maven-settings","kind":"maven","default":true}`))
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+		}))
+		defer server.Close()
+
+		target, err := NewTackleHubTarget(&config.TackleHubConfig{URL: server.URL})
+		if err != nil {
+			t.Fatalf("failed to create target: %v", err)
+		}
+		target.defaultMavenSettings = settingsPath
+
+		if err := target.ensureDefaultMavenIdentity(); err != nil {
+			t.Fatalf("ensureDefaultMavenIdentity() error = %v", err)
+		}
+
+		var identity struct {
+			Kind     string `json:"kind"`
+			Default  bool   `json:"default"`
+			Settings string `json:"settings"`
+		}
+		if err := json.Unmarshal(posted, &identity); err != nil {
+			t.Fatalf("posted body is not valid json: %v", err)
+		}
+		if identity.Kind != "maven" || !identity.Default {
+			t.Errorf("expected default maven identity, got kind=%q default=%v", identity.Kind, identity.Default)
+		}
+		if identity.Settings != settingsXML {
+			t.Errorf("settings content not propagated")
+		}
+		if !target.defaultMavenSettled {
+			t.Error("settled flag must be set after a successful run")
+		}
+	})
+
+	t.Run("updates existing default identity keeping its id", func(t *testing.T) {
+		var updatedPath string
+		var updatedBody []byte
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/identities" && r.Method == http.MethodGet:
+				w.Write([]byte(`[{"id":5,"name":"someone-elses-default","kind":"maven","default":true,"settings":"old"}]`))
+			case strings.HasPrefix(r.URL.Path, "/identities/") && r.Method == http.MethodPut:
+				updatedPath = r.URL.Path
+				updatedBody, _ = io.ReadAll(r.Body)
+				w.Write([]byte(`{}`))
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+		}))
+		defer server.Close()
+
+		target, err := NewTackleHubTarget(&config.TackleHubConfig{URL: server.URL})
+		if err != nil {
+			t.Fatalf("failed to create target: %v", err)
+		}
+		target.defaultMavenSettings = settingsPath
+
+		if err := target.ensureDefaultMavenIdentity(); err != nil {
+			t.Fatalf("ensureDefaultMavenIdentity() error = %v", err)
+		}
+
+		if updatedPath != "/identities/5" {
+			t.Errorf("expected PUT /identities/5, got %s", updatedPath)
+		}
+		var updated struct {
+			Settings string `json:"settings"`
+		}
+		if err := json.Unmarshal(updatedBody, &updated); err != nil {
+			t.Fatalf("PUT body is not valid json: %v", err)
+		}
+		if updated.Settings != settingsXML {
+			t.Error("updated identity does not carry the settings content")
+		}
+	})
+
+	t.Run("missing settings file fails with a clear error", func(t *testing.T) {
+		target, err := NewTackleHubTarget(&config.TackleHubConfig{URL: "http://irrelevant"})
+		if err != nil {
+			t.Fatalf("failed to create target: %v", err)
+		}
+		target.defaultMavenSettings = filepath.Join(tmpDir, "does-not-exist.xml")
+
+		err = target.ensureDefaultMavenIdentity()
+		if err == nil || !strings.Contains(err.Error(), "failed to read default maven settings") {
+			t.Errorf("expected a read error, got %v", err)
+		}
+	})
+}
+
+// TestTackleHubTarget_Execute_DefaultMavenIdentityOnce verifies the identity
+// is ensured before the application is created, and only for the first test.
+func TestTackleHubTarget_Execute_DefaultMavenIdentityOnce(t *testing.T) {
+	settingsPath := filepath.Join(t.TempDir(), "settings.xml")
+	if err := os.WriteFile(settingsPath, []byte("<settings></settings>"), 0644); err != nil {
+		t.Fatalf("failed to write settings file: %v", err)
+	}
+
+	var listCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/identities" && r.Method == http.MethodGet:
+			listCalls++
+			w.Write([]byte(`[]`))
+		case r.URL.Path == "/identities" && r.Method == http.MethodPost:
+			w.Write([]byte(`{"id":1,"name":"koncur-default-maven-settings","kind":"maven","default":true}`))
+		case r.URL.Path == "/applications" && r.Method == http.MethodGet:
+			w.Write([]byte(`[]`))
+		case r.URL.Path == "/applications" && r.Method == http.MethodPost:
+			w.Write([]byte(`{"id":1,"name":"app"}`))
+		default:
+			w.Write([]byte(`{}`))
+		}
+	}))
+	defer server.Close()
+
+	target, err := NewTackleHubTarget(&config.TackleHubConfig{URL: server.URL})
+	if err != nil {
+		t.Fatalf("failed to create target: %v", err)
+	}
+	target.defaultMavenSettings = settingsPath
+
+	short := config.Duration{Duration: 50 * time.Millisecond}
+	test := &config.TestDefinition{Name: "app", Timeout: &short}
+	for range 2 {
+		// Execute is expected to fail on the stubbed task poll; the point of
+		// the test is only that identity setup ran once before that.
+		_, _ = target.Execute(context.Background(), test)
+	}
+
+	if listCalls != 1 {
+		t.Errorf("identity list calls = %d, want exactly 1 (run-once guard)", listCalls)
 	}
 }
 

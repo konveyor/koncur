@@ -144,7 +144,8 @@ tackleHub:
 | `tackleHub.token` | string | No | API token for authentication |
 | `tackleHub.username` | string | No | Username for basic auth (alternative to token) |
 | `tackleHub.password` | string | No | Password for basic auth (requires username) |
-| `tackleHub.mavenSettings` | string | No | Path to Maven settings.xml |
+| `tackleHub.mavenSettings` | string | No | Path to Maven settings.xml, attached only to tests with `requireMavenSettings: true` |
+| `tackleHub.defaultMavenSettings` | string | No | Path to a Maven settings.xml set once as the hub's default `maven` identity; used by every application that has no Maven identity of its own (e.g. to point Maven Central at a mirror) |
 | `tackleHub.images.hub` | string | No | Override Hub image (`hub_image_fqin`) |
 | `tackleHub.images.analyzer` | string | No | Override analyzer addon image (`analyzer_fqin`) |
 | `tackleHub.images.javaProvider` | string | No | Override Java provider image (`provider_java_image_fqin`) |
